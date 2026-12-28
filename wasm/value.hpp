@@ -8,7 +8,7 @@
 using namespace SIPlus;
 
 struct JsFunctionImpl : Function {
-    JsFunctionImpl(emscripten::val impl);
+    JsFunctionImpl(std::string name, emscripten::val impl);
 
     std::shared_ptr<ValueRetriever> value(
         std::shared_ptr<ValueRetriever> parent, 

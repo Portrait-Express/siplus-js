@@ -8,35 +8,48 @@
 
 #include "siplus/context.hxx"
 
-std::shared_ptr<SIPlus::InvocationContext> get_context_from_opts(
-    std::shared_ptr<SIPlus::SIPlusParserContext> context, 
+Extras validateJsExtras(const emscripten::val& extras) {
+    assert_typeof("extras", extras, "object");
+
+    Extras ret;
+    auto keys = emscripten::val::global("Object")
+        .call<emscripten::val>("keys", extras);
+
+    for(int i = 0; i < keys["length"].as<long>(); i++) {
+        auto key = keys[i];
+        assert_typeof("key of extras", key, "string");
+
+        auto value = extras[key];
+        ret[key.as<std::string>()] = jsToCpp(extras[key]);
+    }
+
+    return ret;
+}
+
+/**
+ * @brief Parses a data context object in the format:
+ * @code
+ * { "default": any, "extra": Record<string, any> }
+ *
+ * @param[in] val The value to parse
+ */
+std::tuple<UnknownDataTypeContainer, Extras> validateJsContextOpts(
     const emscripten::val& val
 ) {
+    UnknownDataTypeContainer defaultData;
+    Extras extras;
+
     assert_typeof("opts", val, "object");
 
-    auto builder = context->builder();
-
-    if(!val.hasOwnProperty("default")) {
-        throw std::runtime_error{"Must specify default data"};
+    if(val.hasOwnProperty("default")) {
+        defaultData = jsToCpp(val["default"]);
     }
-
-    builder.use_default(jsToCpp(val["default"]));
 
     if(val.hasOwnProperty("extra")) {
-        auto extra = val["extra"];
-        assert_typeof("opts.extra", extra, "object");
-
-        auto keys = emscripten::val::global("Object").call<emscripten::val>("keys", extra);
-        for(int i = 0; i < keys["length"].as<long>(); i++) {
-            auto key = keys[i];
-            assert_typeof("key of ", key, "string");
-
-            auto value = extra[key];
-            builder.with(key.as<std::string>(), jsToCpp(extra[key]));
-        }
+        extras = validateJsExtras(val["extra"]);
     }
 
-    return builder.build();
+    return { defaultData, extras };
 }
 
 SIPlus::ParseOpts get_opts_from_val(emscripten::val value) {
@@ -60,17 +73,15 @@ SIPlus::ParseOpts get_opts_from_val(emscripten::val value) {
     return opts;
 }
 
-class EM_TextConstructor {
+class EM_Template {
 public:
-    EM_TextConstructor(
-        std::shared_ptr<SIPlus::SIPlusParserContext> context,
-        SIPlus::text::TextConstructor constructor
-    ) : context_(context), constructor_(constructor) {}
+    EM_Template(
+        std::unique_ptr<Template> template_
+    ) : template_(std::move(template_)) {}
 
     std::string
-    construct(emscripten::val value) {
-        auto context = get_context_from_opts(context_, value);
-        return constructor_.construct_with(context);
+    construct(emscripten::val data, emscripten::val extras) {
+        return template_->construct(jsToCpp(data), validateJsExtras(extras));
     }
 
     emscripten::val
@@ -87,8 +98,9 @@ public:
 
         auto arr = emscripten::val::array();
         for(auto jsContext : value) {
-            auto context = get_context_from_opts(context_, jsContext);
-            auto result = constructor_.construct_with(context);
+            auto [ data, extras ] = validateJsContextOpts(jsContext);
+            auto result = template_->construct(data, extras);
+
             arr.call<void>("push", emscripten::val{result});
         }
 
@@ -96,21 +108,18 @@ public:
     }
 
 private:
-    SIPlus::text::TextConstructor constructor_;
-    std::shared_ptr<SIPlus::SIPlusParserContext> context_;
+    std::unique_ptr<Template> template_;
 };
 
-class EM_ValueRetriever {
+class EM_Expression {
 public:
-    EM_ValueRetriever(
-        std::shared_ptr<SIPlusParserContext> context,
-        std::shared_ptr<ValueRetriever> retriever
-    ) : context_(context), retriever_(retriever) {}
+    EM_Expression(
+        std::unique_ptr<Expression> retriever
+    ) : expression_(std::move(retriever)) {}
 
     emscripten::val
-    retrieve(emscripten::val value) {
-        auto context = get_context_from_opts(context_, value);
-        auto result = retriever_->retrieve(*context);
+    retrieve(emscripten::val data, emscripten::val extras) {
+        auto result = expression_->invoke(jsToCpp(data), validateJsExtras(extras));
 
         return cppToJs(result);
     }
@@ -129,8 +138,9 @@ public:
 
         auto arr = emscripten::val::array();
         for(auto jsContext : value) {
-            auto context = get_context_from_opts(context_, jsContext);
-            auto result = retriever_->retrieve(*context);
+            auto [ data, extras ]= validateJsContextOpts(jsContext);
+            auto result = expression_->invoke(data, extras);
+
             arr.call<void>("push", cppToJs(result));
         }
 
@@ -138,8 +148,7 @@ public:
     }
 
 private:
-    std::shared_ptr<ValueRetriever> retriever_;
-    std::shared_ptr<SIPlusParserContext> context_;
+    std::unique_ptr<Expression> expression_;
 };
 
 class EM_SIParserContext {
@@ -162,28 +171,26 @@ class EM_SIParser {
 public:
     EM_SIParser() : parser_() { }
 
-    EM_ValueRetriever
+    EM_Expression
     get_expression(emscripten::val text, emscripten::val opts) {
         if(!text.isString()) {
             throw std::runtime_error{"expected first argument to be string. Got " + 
                 text.typeOf().as<std::string>()};
         }
 
-        return EM_ValueRetriever{
-            parser_.context().shared_from_this(),
+        return EM_Expression{
             parser_.get_expression(text.as<std::string>(), get_opts_from_val(opts))
         };
     }
 
-    EM_TextConstructor
+    EM_Template
     get_interpolated(emscripten::val text, emscripten::val opts) {
         if(!text.isString()) {
             throw std::runtime_error{"expected first argument to be string. Got " + 
                 text.typeOf().as<std::string>()};
         }
 
-        return EM_TextConstructor{
-            parser_.context().shared_from_this(),
+        return EM_Template{
             parser_.get_interpolation(text.as<std::string>(), get_opts_from_val(opts))
         };
     }
@@ -213,11 +220,11 @@ EMSCRIPTEN_BINDINGS(siplus) {
     auto context_class = emscripten::class_<EM_SIParserContext>("ParserContext")
         .function("addFunction", &EM_SIParserContext::emplace_function);
 
-    auto retriever_class = emscripten::class_<EM_ValueRetriever>("ValueRetriever")
-        .function("retrieve", &EM_ValueRetriever::retrieve)
-        .function("retrieveMany", &EM_ValueRetriever::retrieveMany);
+    auto expression_class = emscripten::class_<EM_Expression>("Expression")
+        .function("retrieve", &EM_Expression::retrieve)
+        .function("retrieveMany", &EM_Expression::retrieveMany);
 
-    auto constructor_class = emscripten::class_<EM_TextConstructor>("TextConstructor")
-        .function("construct", &EM_TextConstructor::construct)
-        .function("constructMany", &EM_TextConstructor::constructMany);
+    auto template_class = emscripten::class_<EM_Template>("Template")
+        .function("construct", &EM_Template::construct)
+        .function("constructMany", &EM_Template::constructMany);
 }

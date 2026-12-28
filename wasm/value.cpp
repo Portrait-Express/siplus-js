@@ -24,7 +24,9 @@ private:
 
 
 
-JsFunctionImpl::JsFunctionImpl(emscripten::val impl) : impl_(impl) {
+JsFunctionImpl::JsFunctionImpl(std::string name, emscripten::val impl) 
+    : Function(name), impl_(impl) 
+{
     assert_typeof("function_impl", impl_, "function");
 }
 
@@ -54,7 +56,7 @@ SIPlus::UnknownDataTypeContainer JsFunctionValueRetriever::retrieve(
     auto arr = emscripten::val::global("Array").new_(parameters_.size() + 2);
 
     //Base value
-    arr.set(0, cppToJs(value.default_data()));
+    arr.set(0, cppToJs(value.defaultData()));
 
     //Parent value
     if(parent_) {

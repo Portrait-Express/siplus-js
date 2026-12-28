@@ -27,7 +27,7 @@ function siTest(name, cb) {
 function test_interpolation(parser, expr, value, expected) {
     var constructor = parser.parseInterpolation(expr);
     try {
-        const result = constructor.construct({ default: value });
+        const result = constructor.construct(value);
         expect(result).toEqual(expected);
     } finally {
         constructor.delete();
@@ -37,7 +37,7 @@ function test_interpolation(parser, expr, value, expected) {
 function test_expression(parser, expr, value, expected) {
     var retriever = parser.parseExpression(expr);
     try {
-        const result = retriever.retrieve({ default: value });
+        const result = retriever.retrieve(value);
         if(typeof expected === 'function') {
             if(!expected(result)) {
                 throw new Error(`Expression "${expr}" failed. Result test function failed.`)
@@ -52,12 +52,12 @@ function test_expression(parser, expr, value, expected) {
 
 describe('SIPlus Tests', () => {
     siTest("Parser", parser => {
-        test_interpolation(parser, "Hello { .id }", {id: 1}, "Hello 1")
-        test_expression(parser, "map . .id", [{id: 1}, {id: 2}], [1, 2])
+        test_interpolation(parser, "Hello { $.id }", {id: 1}, "Hello 1")
+        test_expression(parser, "map $ @(x) => $x.id", [{id: 1}, {id: 2}], [1, 2])
     })
 
-    siTest("Version 2.3.1", async parser => {
-        test_expression(parser, "[1, 2, 3] | last", null, 3);
+    siTest("Version 3.0.0", async parser => {
+        test_expression(parser, "1 + 2", null, 3);
     })
 
     siTest("Function", parser => {
@@ -84,28 +84,20 @@ describe('SIPlus Tests', () => {
     })
 
     siTest("Accessor", parser => {
-        let retriever = parser.parseExpression(`.fake`);
-        expect(retriever.retrieve({ default: {} })).toEqual(null);
-        retriever.delete();
-
-        retriever = parser.parseExpression(`.b`);
-        expect(retriever.retrieve({ default: { b: 2 } })).toEqual(2);
-        retriever.delete();
-
-        retriever = parser.parseInterpolation(`{ .fake }`);
-        expect(retriever.construct({ default: {} })).toEqual("");
-        retriever.delete();
+        test_expression(parser, `$.fake`, {}, null);
+        test_expression(parser, `$.b`, { b: 2 }, 2);
+        test_interpolation(parser, `{ $.fake }`, {}, "");
     });
 
     siTest("Indexer", parser => {
-        test_expression(parser, `.[1]`, [1, 2, 3], 2);
-        test_expression(parser, `var $a = 2; .[$a]`, [1, 2, "hello"], "hello");
-        test_expression(parser, `var $a = 2; .[($a | sub 1)]`, [1, 2, "hello"], 2);
+        test_expression(parser, `$[1]`, [1, 2, 3], 2);
+        test_expression(parser, `var $a = 2; $[$a]`, [1, 2, "hello"], "hello");
+        test_expression(parser, `var $a = 2; $[($a | sub 1)]`, [1, 2, "hello"], 2);
     });
 
     siTest("extra", parser => {
         retriever = parser.parseInterpolation(`{ add $job 2 }`, { globals: [ "job" ]});
-        expect(retriever.construct({ default: {}, extra: { job: 2 } })).toEqual("4");
+        expect(retriever.construct({}, { job: 2 })).toEqual("4");
         retriever.delete();
     })
 
@@ -138,11 +130,11 @@ describe('SIPlus Tests', () => {
 
 describe("Stdlib", () => {
     siTest("Converters", parser => {
-        test_expression(parser, `eq 9 .`,      9,    true)
-        test_expression(parser, `eq "9" .`,    "9",  true)
-        test_expression(parser, `and true .`,  true, true)
-        test_expression(parser, `and false .`, true, false)
-        test_expression(parser, `[1, 2, 3] | map (add . 2)`, null, [3, 4, 5])
+        test_expression(parser, `eq 9 $`,      9,    true)
+        test_expression(parser, `eq "9" $`,    "9",  true)
+        test_expression(parser, `and true $`,  true, true)
+        test_expression(parser, `and false $`, true, false)
+        test_expression(parser, `[1, 2, 3] | map @(v) => (add $v 2)`, null, [3, 4, 5])
     })
 
     siTest("split", parser => {

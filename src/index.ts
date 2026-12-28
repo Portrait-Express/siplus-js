@@ -8,14 +8,14 @@ export type SIPlusParseOpts = {
     globals?: string[]
 }
 
-export type SIPlusInvocationContext = {
+export type SIPlusInvokeOpts = {
     default: any,
     extra?: { [key: string]: any }
 }
 
 declare interface M_SIPlusParser {
-    parseInterpolated(value: string, opts: SIPlusParseOpts): M_TextConstructor;
-    parseExpression(value: string, opts: SIPlusParseOpts): M_ValueRetriever;
+    parseInterpolated(value: string, opts: SIPlusParseOpts): M_Template;
+    parseExpression(value: string, opts: SIPlusParseOpts): M_Expression;
     context(): M_ParserContext;
     delete(): void;
 }
@@ -25,15 +25,25 @@ declare interface M_ParserContext {
     delete(): void;
 }
 
-declare interface M_ValueRetriever {
-    retrieve(data: SIPlusInvocationContext): any;
-    retrieveMany(data: SIPlusInvocationContext[]): any[];
+declare interface M_InvocationContext {
+    defaultData(): any;
     delete(): void;
 }
 
-declare interface M_TextConstructor {
-    construct(data: SIPlusInvocationContext): string;
-    constructMany(data: SIPlusInvocationContext[]): string[];
+declare interface M_ValueRetriever {
+    retrieve(context: M_InvocationContext): any;
+    delete(): void;
+}
+
+declare interface M_Expression {
+    retrieve(data: any, extras: Record<string, any>): any;
+    retrieveMany(data: SIPlusInvokeOpts[]): any[];
+    delete(): void;
+}
+
+declare interface M_Template {
+    construct(data: any, extras: Record<string, any>): string;
+    constructMany(data: SIPlusInvokeOpts[]): string[];
     delete(): void;
 }
 
@@ -45,8 +55,10 @@ type SIPlusModule = {
     siGetExceptionMessage: (e: number) => string,
     getCppExceptionTag: (e: any) => any,
     SIPlus: new () => M_SIPlusParser;
+    InvocationContext: new () => M_InvocationContext,
     ValueRetriever: new () => M_ValueRetriever,
-    TextConstructor: new () => M_TextConstructor,
+    Expression: new () => M_Expression,
+    Template: new () => M_Template,
     doLeakCheck: () => void
 };
 
@@ -69,15 +81,15 @@ export async function siplus(opts?: SIPlusLibraryOpts): Promise<SIPlus> {
     return new SIPlusImpl();
 }
 
-export interface TextConstructor extends Disposable {
-    construct(data: SIPlusInvocationContext): string;
-    constructMany(data: SIPlusInvocationContext[]): string[];
+export interface Template extends Disposable {
+    construct(data: any, extras?: Record<string, any>): string;
+    constructMany(data: SIPlusInvokeOpts[]): string[];
     delete(): void;
 }
 
-export interface ValueRetriever extends Disposable {
-    retrieve(data: SIPlusInvocationContext): any;
-    retrieveMany(data: SIPlusInvocationContext[]): any[];
+export interface Expression extends Disposable {
+    retrieve(data: any, extras?: Record<string, any>): any;
+    retrieveMany(data: SIPlusInvokeOpts[]): any[];
     delete(): void;
 }
 
@@ -87,8 +99,8 @@ export interface SIPlusParserContext extends Disposable {
 }
 
 export interface SIPlus extends Disposable {
-    parseInterpolation(template: string, opts?: SIPlusParseOpts): TextConstructor;
-    parseExpression(expression: string, opts?: SIPlusParseOpts): ValueRetriever;
+    parseInterpolation(template: string, opts?: SIPlusParseOpts): Template;
+    parseExpression(expression: string, opts?: SIPlusParseOpts): Expression;
     context(): SIPlusParserContext;
     delete(): void;
 }
@@ -103,12 +115,12 @@ export interface SIPlus extends Disposable {
  * @param {number} [countOptional] The number of optional parameters. Default: 0
  * @returns {ValueRetriever[]} The parameter list
  */
-export function getParametersFirstParent(
-    parent: ValueRetriever|null, 
-    parameters: ValueRetriever[],
+export function getParametersFirstParent<T>(
+    parent: T|null, 
+    parameters: T[],
     count: number, countOptional: number = 0
-): ValueRetriever[] {
-    let ret: ValueRetriever[] = []
+): T[] {
+    let ret: T[] = []
 
     if(parent) {
         ret.push(parent);
@@ -141,28 +153,28 @@ function call<T>(c: () => T): T {
     }
 }
 
-class TextConstructorImpl {
-    private _constructor: M_TextConstructor;
+class TemplateImpl implements Template {
+    #template: M_Template;
 
-    constructor(text: M_TextConstructor) {
-        this._constructor = text;
+    constructor(text: M_Template) {
+        this.#template = text;
     }
 
-    construct(data: SIPlusInvocationContext): string {
+    construct(data: any, extras: Record<string, any> = {}): string {
         return call(() => {
-            return this._constructor.construct(data);
+            return this.#template.construct(data, extras);
         })
     }
 
-    constructMany(data: SIPlusInvocationContext[]): string[] {
+    constructMany(data: SIPlusInvokeOpts[]): string[] {
         return call(() => {
-            return this._constructor.constructMany(data);
+            return this.#template.constructMany(data);
         });
     }
 
     delete() {
         return call(() => {
-            this._constructor.delete();
+            this.#template.delete();
         });
     }
 
@@ -171,51 +183,32 @@ class TextConstructorImpl {
     }
 }
 
-class ValueRetrieverImpl implements ValueRetriever {
-    private _retriever: M_ValueRetriever;
+class ExpressionImpl implements Expression {
+    #expression: M_Expression;
 
-    constructor(retriever: M_ValueRetriever) {
-        this._retriever = retriever;
+    constructor(expression: M_Expression) {
+        this.#expression = expression;
     }
 
-    /**
-     * Invoke a SIPlus ValueRetriever to get a value.
-     *
-     * @param {SIPlusInvocationContext} data The invocation data
-     * @returns {any} The result of the expression.
-     */
-    retrieve(data: SIPlusInvocationContext): any {
-        return call(() => {
-            return this._retriever.retrieve(data);
-        })
-    }
-
-    /**
-     * Calls `retrieve` many times in wasm code, reducing the number of times
-     * necessary to cross the WASM barrier.
-     *
-     * The invocation data will be executed in the order provided, and the data
-     * returned will be in the same order as the invocations.
-     *
-     * @param {SIPlusInvocationContext[]} contexts The invocation data.
-     * @returns {any} The results of the operations. This is the same length 
-     * as `contexts`
-     */
-    retrieveMany(contexts: SIPlusInvocationContext[]): any[] {
-        return call(() => {
-            return this._retriever.retrieveMany(contexts);
-        })
-    }
-
-    delete() {
-        return call(() => {
-            this._retriever.delete();
+    retrieve(data: any, extras: Record<string, any> = {}): any {
+        return call(() => { 
+            return this.#expression.retrieve(data, extras);
         });
     }
 
-    [Symbol.dispose]() {
-        this.delete();
+    retrieveMany(data: SIPlusInvokeOpts[]): any[] {
+        return call(() => { 
+            return this.#expression.retrieveMany(data);
+        });
     }
+
+    delete() {
+        this.#expression.delete();
+    }
+
+    [Symbol.dispose]() { 
+        this.delete();
+     }
 }
 
 class SIPlusParserContextImpl implements SIPlusParserContext {
@@ -253,15 +246,15 @@ class SIPlusImpl implements SIPlus {
         this._siplus = new module.SIPlus();
     }
 
-    parseInterpolation(template: string, opts?: SIPlusParseOpts): TextConstructor{
+    parseInterpolation(template: string, opts?: SIPlusParseOpts): Template {
         return call(() => {
-            return new TextConstructorImpl(this._siplus.parseInterpolated(template, opts ?? {}));
+            return new TemplateImpl(this._siplus.parseInterpolated(template, opts ?? {}));
         })
     }
 
-    parseExpression(expression: string, opts?: SIPlusParseOpts): any {
+    parseExpression(expression: string, opts?: SIPlusParseOpts): Expression {
         return call(() => {
-            return new ValueRetrieverImpl(this._siplus.parseExpression(expression, opts ?? {}));
+            return new ExpressionImpl(this._siplus.parseExpression(expression, opts ?? {}));
         })
     }
 
