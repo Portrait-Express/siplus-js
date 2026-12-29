@@ -1,6 +1,6 @@
 {
     "name": "@portrait-express/siplus",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "description": "JavaScript/Wasm bindings for SIPlus",
     "homepage": "https://github.com/Portrait-Express/siplus-js",
     "repository": {
