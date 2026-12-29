@@ -24,10 +24,12 @@ function siTest(name, cb) {
     })
 }
 
-function test_interpolation(parser, expr, value, expected) {
-    var constructor = parser.parseInterpolation(expr);
+function test_interpolation(parser, expr, value, expected, extra) {
+    var constructor = parser.parseInterpolation(expr, {
+        globals: Object.keys(extra ?? {})
+    });
     try {
-        const result = constructor.construct(value);
+        const result = constructor.construct(value, extra);
         expect(result).toEqual(expected);
     } finally {
         constructor.delete();
@@ -56,8 +58,8 @@ describe('SIPlus Tests', () => {
         test_expression(parser, "map $ @(x) => $x.id", [{id: 1}, {id: 2}], [1, 2])
     })
 
-    siTest("Version 3.0.0", async parser => {
-        test_expression(parser, "1 + 2", null, 3);
+    siTest("Version 3.0.2", async parser => {
+        test_interpolation(parser, "{? false }A{?: true }B{//}", null, "B");
     })
 
     siTest("Function", parser => {
